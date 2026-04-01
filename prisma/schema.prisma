@@ -1,0 +1,262 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlserver"
+}
+
+model Role {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique @db.VarChar(30)
+  description String?  @db.Text
+  createdAt   DateTime @default(now()) @map("created_at")
+  users       User[]
+
+  @@map("roles")
+}
+
+model User {
+  id                Int      @id @default(autoincrement())
+  username          String   @unique @db.VarChar(50)
+  email             String   @unique @db.VarChar(100)
+  passwordHash      String   @db.VarChar(255) @map("password_hash")
+  avatarUrl         String?  @db.VarChar(255) @map("avatar_url")
+  bio               String?  @db.Text
+  roleId               Int       @default(1) @map("role_id")
+  isVerified           Boolean   @default(false) @map("is_verified")
+  verificationCode     String?   @db.VarChar(6) @map("verification_code")
+  verificationExpires  DateTime? @map("verification_expires")
+  originalityScore     Int       @default(100) @map("originality_score")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  role              Role     @relation(fields: [roleId], references: [id])
+  novels            VisualNovel[]
+  uploadedAssets    VnAsset[]
+  moderations       ModerationQueue[]
+  reports           Report[]
+  progress          VnProgress[]
+  downloads         DownloadOffline[]
+
+  @@map("users")
+}
+
+model VisualNovel {
+  id               BigInt   @id @default(autoincrement())
+  title            String   @db.VarChar(200)
+  description      String?  @db.Text
+  coverImageUrl    String?  @db.VarChar(255) @map("cover_image_url")
+  authorId         Int?     @map("author_id")
+  orientation      String   @default("vertical") @db.VarChar(20)
+  status           String   @default("draft") @db.VarChar(30)
+  isAdult          Boolean  @default(false) @map("is_adult")
+  forkedFromId     BigInt?  @map("forked_from_id")
+  originalityScore Int      @default(100) @map("originality_score")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  author           User?        @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  forkedFrom       VisualNovel? @relation("Fork", fields: [forkedFromId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  forks            VisualNovel[] @relation("Fork")
+  assets           VnAsset[]
+  characters       Character[]
+  scenes           Scene[]
+  variables        Variable[]
+  moderations      ModerationQueue[]
+  reports          Report[]
+  progress         VnProgress[]
+  downloads        DownloadOffline[]
+
+  @@unique([authorId, title])
+  @@map("visual_novels")
+}
+
+model VnAsset {
+  id                    BigInt   @id @default(autoincrement())
+  vnId                  BigInt?  @map("vn_id")
+  assetType             String   @db.VarChar(30) @map("asset_type")
+  originalUrl           String   @db.VarChar(255) @map("original_url")
+  watermarkedUrl        String?  @db.VarChar(255) @map("watermarked_url")
+  thumbnailUrl          String?  @db.VarChar(255) @map("thumbnail_url")
+  assetHash             String   @unique @db.VarChar(64) @map("asset_hash")
+  fileSize              BigInt?  @map("file_size")
+  width                 Int?
+  height                Int?
+  uploadedBy            Int?     @map("uploaded_by")
+  isWatermarkedForOffline Boolean @default(true) @map("is_watermarked_for_offline")
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  vn                   VisualNovel? @relation(fields: [vnId], references: [id], onDelete: Cascade)
+  uploader             User?        @relation(fields: [uploadedBy], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  characters           Character[]
+  scenesBackground     Scene[]      @relation("BackgroundAsset")
+  scenesMusic          Scene[]      @relation("MusicAsset")
+  moderations          ModerationQueue[]
+
+  @@map("vn_assets")
+}
+
+model Character {
+  id              BigInt   @id @default(autoincrement())
+  vnId            BigInt?  @map("vn_id")
+  name            String   @db.VarChar(100)
+  description     String?  @db.Text
+  defaultSpriteId BigInt?  @map("default_sprite_id")
+  color           String?  @db.VarChar(7)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  vn              VisualNovel? @relation(fields: [vnId], references: [id], onDelete: Cascade)
+  defaultSprite   VnAsset?     @relation(fields: [defaultSpriteId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  dialogues       Dialogue[]
+
+  @@map("characters")
+}
+
+model Scene {
+  id                BigInt   @id @default(autoincrement())
+  vnId              BigInt?  @map("vn_id")
+  sceneCode         String   @unique @db.VarChar(50) @map("scene_code")
+  title             String?  @db.VarChar(150)
+  description       String?  @db.Text
+  sceneType         String?  @map("scene_type") @db.VarChar(20)
+  orientation       String?  @db.VarChar(20)
+  width             Int?
+  height            Int?
+  orderNumber       Int      @map("order_number")
+  backgroundAssetId BigInt?  @map("background_asset_id")
+  musicAssetId      BigInt?  @map("music_asset_id")
+  textContent       String?  @db.Text @map("text_content")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  vn                VisualNovel? @relation(fields: [vnId], references: [id], onDelete: Cascade)
+  background        VnAsset?     @relation("BackgroundAsset", fields: [backgroundAssetId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  music             VnAsset?     @relation("MusicAsset", fields: [musicAssetId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  dialogues         Dialogue[]
+  choices           Choice[]     @relation("SceneChoices")
+  choicesNext       Choice[]     @relation("NextScene")
+  progress          VnProgress[]
+
+  @@map("scenes")
+}
+
+model Dialogue {
+  id          BigInt  @id @default(autoincrement())
+  sceneId     BigInt? @map("scene_id")
+  characterId BigInt? @map("character_id")
+  speakerName String? @db.VarChar(100) @map("speaker_name")
+  text        String  @db.Text
+  position    String  @default("center") @db.VarChar(20)
+  expression  String? @db.VarChar(50)
+  orderNumber Int     @map("order_number")
+
+  scene       Scene?     @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  character   Character? @relation(fields: [characterId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("dialogues")
+}
+
+model Choice {
+  id          BigInt  @id @default(autoincrement())
+  sceneId     BigInt? @map("scene_id")
+  text        String  @db.VarChar(255)
+  nextSceneId BigInt? @map("next_scene_id")
+  orderNumber Int?    @map("order_number")
+
+  scene       Scene?      @relation("SceneChoices", fields: [sceneId], references: [id], onDelete: Cascade)
+  nextScene   Scene?      @relation("NextScene", fields: [nextSceneId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  conditions  Condition[]
+
+  @@map("choices")
+}
+
+model Variable {
+  id           BigInt  @id @default(autoincrement())
+  vnId         BigInt? @map("vn_id")
+  name         String  @db.VarChar(100)
+  type         String  @db.VarChar(20)
+  defaultValue String? @db.VarChar(100) @map("default_value")
+  description  String? @db.Text
+
+  vn           VisualNovel? @relation(fields: [vnId], references: [id], onDelete: Cascade)
+  conditions   Condition[]
+
+  @@map("variables")
+}
+
+model Condition {
+  id         BigInt  @id @default(autoincrement())
+  choiceId   BigInt? @map("choice_id")
+  variableId BigInt? @map("variable_id")
+  operator   String? @db.VarChar(10)
+  value      String? @db.VarChar(100)
+
+  choice     Choice?   @relation(fields: [choiceId], references: [id], onDelete: Cascade)
+  variable   Variable? @relation(fields: [variableId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("conditions")
+}
+
+model ModerationQueue {
+  id           BigInt   @id @default(autoincrement())
+  vnId         BigInt?  @map("vn_id")
+  assetId      BigInt?  @map("asset_id")
+  type         String   @db.VarChar(20)
+  aiResult     String?  @db.NVarChar(4000) @map("ai_result")
+  aiConfidence Decimal? @map("ai_confidence")
+  moderatorId  Int?     @map("moderator_id")
+  status       String   @default("pending") @db.VarChar(20)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  vn           VisualNovel? @relation(fields: [vnId], references: [id], onDelete: Cascade)
+  asset        VnAsset?     @relation(fields: [assetId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  moderator    User?        @relation(fields: [moderatorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("moderation_queue")
+}
+
+model Report {
+  id            BigInt   @id @default(autoincrement())
+  reporterId    Int?     @map("reporter_id")
+  targetVnId    BigInt?  @map("target_vn_id")
+  targetAssetId BigInt?  @map("target_asset_id")
+  reason        String?  @db.VarChar(50)
+  description   String?  @db.Text
+  status        String   @default("open") @db.VarChar(20)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  reporter      User?        @relation(fields: [reporterId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  targetVn      VisualNovel? @relation(fields: [targetVnId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("reports")
+}
+
+model VnProgress {
+  id              BigInt   @id @default(autoincrement())
+  userId          Int      @map("user_id")
+  vnId            BigInt   @map("vn_id")
+  currentSceneId  BigInt?  @map("current_scene_id")
+  variablesState  String?  @db.NVarChar(4000) @map("variables_state")
+  unlockedEndings String?  @db.NVarChar(4000) @map("unlocked_endings")
+  lastSavedAt     DateTime @default(now()) @map("last_saved_at")
+
+  user            User        @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  vn              VisualNovel @relation(fields: [vnId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  scene           Scene?      @relation(fields: [currentSceneId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([userId, vnId])
+  @@map("vn_progress")
+}
+
+model DownloadOffline {
+  id            BigInt   @id @default(autoincrement())
+  userId        Int      @map("user_id")
+  vnId          BigInt   @map("vn_id")
+  downloadedAt  DateTime @default(now()) @map("downloaded_at")
+  watermarkText String?  @db.VarChar(100) @map("watermark_text")
+
+  user          User        @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  vn            VisualNovel @relation(fields: [vnId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@map("downloads_offline")
+}
