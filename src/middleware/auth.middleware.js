@@ -84,8 +84,20 @@ function skipAuthForApiAuthRoutes(req, res, next) {
     if (pathOnly === '/api/novels') {
       return next()
     }
+    if (pathOnly === '/api/community/posts') {
+      return next()
+    }
+    if (pathOnly === '/api/communities') {
+      return next()
+    }
     const novelOne = pathOnly.match(/^\/api\/novels\/([^/]+)$/)
     if (novelOne && novelOne[1] !== 'mine') {
+      return next()
+    }
+    if (/^\/api\/novels\/[^/]+\/runtime$/.test(pathOnly)) {
+      return next()
+    }
+    if (/^\/api\/novels\/[^/]+\/comments$/.test(pathOnly)) {
       return next()
     }
     const userProfile = pathOnly.match(/^\/api\/users\/([^/]+)$/)

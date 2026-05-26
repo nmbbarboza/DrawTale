@@ -1,0 +1,234 @@
+/*
+  Same alignment patch as prisma_align_online.sql, but without SQL Server `GO`,
+  so it can be executed via `prisma db execute`.
+*/
+
+IF COL_LENGTH('dbo.users', 'verification_code') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[users] ADD [verification_code] VARCHAR(6) NULL;
+END;
+
+IF COL_LENGTH('dbo.users', 'verification_expires') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[users] ADD [verification_expires] DATETIME2 NULL;
+END;
+
+IF COL_LENGTH('dbo.users', 'mobile_activated_at') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[users] ADD [mobile_activated_at] DATETIME2 NULL;
+END;
+
+IF COL_LENGTH('dbo.scenes', 'description') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[scenes] ADD [description] NVARCHAR(MAX) NULL;
+END;
+
+IF COL_LENGTH('dbo.scenes', 'scene_type') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[scenes] ADD [scene_type] VARCHAR(20) NULL;
+END;
+
+IF COL_LENGTH('dbo.scenes', 'orientation') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[scenes] ADD [orientation] VARCHAR(20) NULL;
+END;
+
+IF COL_LENGTH('dbo.scenes', 'width') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[scenes] ADD [width] INT NULL;
+END;
+
+IF COL_LENGTH('dbo.scenes', 'height') IS NULL
+BEGIN
+  ALTER TABLE [dbo].[scenes] ADD [height] INT NULL;
+END;
+
+IF OBJECT_ID('dbo.trusted_devices', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.trusted_devices (
+    id INT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    user_id INT NOT NULL,
+    device_id VARCHAR(128) NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_trusted_devices_created DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_trusted_devices_user FOREIGN KEY (user_id) REFERENCES dbo.users(id) ON DELETE CASCADE,
+    CONSTRAINT UQ_trusted_devices_user_device UNIQUE (user_id, device_id)
+  );
+END;
+
+IF OBJECT_ID('dbo.desktop_login_challenges', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.desktop_login_challenges (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    public_id VARCHAR(36) NOT NULL,
+    user_id INT NOT NULL,
+    device_id VARCHAR(128) NOT NULL,
+    code_hash VARCHAR(64) NOT NULL,
+    expires_at DATETIME2 NOT NULL,
+    used_at DATETIME2 NULL,
+    access_token NVARCHAR(4000) NULL,
+    refresh_token NVARCHAR(2000) NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_dlc_created DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_dlc_user FOREIGN KEY (user_id) REFERENCES dbo.users(id) ON DELETE CASCADE,
+    CONSTRAINT UQ_dlc_public_id UNIQUE (public_id)
+  );
+END;
+
+IF NOT EXISTS (
+  SELECT 1
+  FROM sys.indexes
+  WHERE name = 'IX_dlc_user_pending'
+    AND object_id = OBJECT_ID('dbo.desktop_login_challenges')
+)
+BEGIN
+  CREATE INDEX IX_dlc_user_pending ON dbo.desktop_login_challenges (user_id) WHERE used_at IS NULL;
+END;
+
+IF OBJECT_ID('dbo.community_posts', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.community_posts (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    author_id INT NOT NULL,
+    novel_id BIGINT NULL,
+    title VARCHAR(200) NOT NULL,
+    excerpt NVARCHAR(MAX) NULL,
+    cover_image_url VARCHAR(255) NULL,
+    post_type VARCHAR(30) NOT NULL CONSTRAINT DF_community_posts_post_type DEFAULT 'GRAPHIC_NOVEL',
+    status VARCHAR(30) NOT NULL CONSTRAINT DF_community_posts_status DEFAULT 'published',
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_community_posts_created_at DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2 NOT NULL CONSTRAINT DF_community_posts_updated_at DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_community_posts_author FOREIGN KEY (author_id) REFERENCES dbo.users(id),
+    CONSTRAINT FK_community_posts_novel FOREIGN KEY (novel_id) REFERENCES dbo.visual_novels(id) ON DELETE SET NULL
+  );
+END;
+
+IF NOT EXISTS (
+  SELECT 1
+  FROM sys.indexes
+  WHERE name = 'IX_community_posts_status_created_at_id'
+    AND object_id = OBJECT_ID('dbo.community_posts')
+)
+BEGIN
+  CREATE INDEX IX_community_posts_status_created_at_id
+    ON dbo.community_posts (status, created_at DESC, id DESC);
+END;
+
+IF NOT EXISTS (
+  SELECT 1
+  FROM sys.indexes
+  WHERE name = 'IX_community_posts_author_id_created_at'
+    AND object_id = OBJECT_ID('dbo.community_posts')
+)
+BEGIN
+  CREATE INDEX IX_community_posts_author_id_created_at
+    ON dbo.community_posts (author_id, created_at DESC);
+END;
+
+IF COL_LENGTH('dbo.visual_novels', 'genre') IS NULL
+BEGIN
+  ALTER TABLE dbo.visual_novels ADD genre VARCHAR(50) NULL;
+END;
+
+IF COL_LENGTH('dbo.visual_novels', 'featured') IS NULL
+BEGIN
+  ALTER TABLE dbo.visual_novels ADD featured BIT NOT NULL CONSTRAINT DF_visual_novels_featured DEFAULT 0;
+END;
+
+IF OBJECT_ID('dbo.novel_ratings', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.novel_ratings (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    novel_id BIGINT NOT NULL,
+    user_id INT NOT NULL,
+    score INT NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_novel_ratings_created DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2 NOT NULL CONSTRAINT DF_novel_ratings_updated DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_novel_ratings_novel FOREIGN KEY (novel_id) REFERENCES dbo.visual_novels(id),
+    CONSTRAINT FK_novel_ratings_user FOREIGN KEY (user_id) REFERENCES dbo.users(id),
+    CONSTRAINT UQ_novel_ratings_novel_user UNIQUE (novel_id, user_id),
+    CONSTRAINT CK_novel_ratings_score CHECK (score BETWEEN 1 AND 5)
+  );
+END;
+
+IF OBJECT_ID('dbo.user_follows', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.user_follows (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    follower_id INT NOT NULL,
+    following_id INT NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_user_follows_created DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_user_follows_follower FOREIGN KEY (follower_id) REFERENCES dbo.users(id),
+    CONSTRAINT FK_user_follows_following FOREIGN KEY (following_id) REFERENCES dbo.users(id),
+    CONSTRAINT UQ_user_follows_pair UNIQUE (follower_id, following_id)
+  );
+END;
+
+IF OBJECT_ID('dbo.novel_comments', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.novel_comments (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    novel_id BIGINT NOT NULL,
+    user_id INT NOT NULL,
+    parent_id BIGINT NULL,
+    text NVARCHAR(MAX) NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_novel_comments_created DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2 NOT NULL CONSTRAINT DF_novel_comments_updated DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_novel_comments_novel FOREIGN KEY (novel_id) REFERENCES dbo.visual_novels(id),
+    CONSTRAINT FK_novel_comments_user FOREIGN KEY (user_id) REFERENCES dbo.users(id),
+    CONSTRAINT FK_novel_comments_parent FOREIGN KEY (parent_id) REFERENCES dbo.novel_comments(id)
+  );
+END;
+
+IF OBJECT_ID('dbo.comment_likes', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.comment_likes (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    comment_id BIGINT NOT NULL,
+    user_id INT NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_comment_likes_created DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_comment_likes_comment FOREIGN KEY (comment_id) REFERENCES dbo.novel_comments(id) ON DELETE CASCADE,
+    CONSTRAINT FK_comment_likes_user FOREIGN KEY (user_id) REFERENCES dbo.users(id),
+    CONSTRAINT UQ_comment_likes_comment_user UNIQUE (comment_id, user_id)
+  );
+END;
+
+/* Backend cards alignment (2026-05-25) — isFavourited + admin featured */
+
+IF OBJECT_ID('dbo.novel_favorites', 'U') IS NULL
+BEGIN
+  CREATE TABLE dbo.novel_favorites (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    novel_id BIGINT NOT NULL,
+    user_id INT NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_novel_favorites_created DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_novel_favorites_novel FOREIGN KEY (novel_id) REFERENCES dbo.visual_novels(id),
+    CONSTRAINT FK_novel_favorites_user FOREIGN KEY (user_id) REFERENCES dbo.users(id),
+    CONSTRAINT UQ_novel_favorites_novel_user UNIQUE (novel_id, user_id)
+  );
+END;
+
+IF NOT EXISTS (
+  SELECT 1
+  FROM sys.indexes
+  WHERE name = 'IX_novel_favorites_user_novel'
+    AND object_id = OBJECT_ID('dbo.novel_favorites')
+)
+BEGIN
+  CREATE INDEX IX_novel_favorites_user_novel
+    ON dbo.novel_favorites (user_id, novel_id);
+END;
+
+IF COL_LENGTH('dbo.visual_novels', 'featured_order') IS NULL
+BEGIN
+  ALTER TABLE dbo.visual_novels ADD featured_order INT NULL;
+END;
+
+IF NOT EXISTS (
+  SELECT 1
+  FROM sys.indexes
+  WHERE name = 'IX_visual_novels_featured_order'
+    AND object_id = OBJECT_ID('dbo.visual_novels')
+)
+BEGIN
+  CREATE INDEX IX_visual_novels_featured_order
+    ON dbo.visual_novels (featured, featured_order, updated_at DESC);
+END;

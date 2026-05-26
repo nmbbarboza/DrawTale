@@ -19,12 +19,81 @@ function parseBigIntId(value, label) {
   }
 }
 
+function coerceSceneType(rawType) {
+  const t = typeof rawType === 'string' ? rawType.trim().toLowerCase() : ''
+  if (t === 'manga') return 'illustration'
+  if (t === 'cover' || t === 'text' || t === 'illustration' || t === 'vn') return t
+  return 'vn'
+}
+
+function coerceOrientation(rawOrientation) {
+  const o =
+    typeof rawOrientation === 'string'
+      ? rawOrientation.trim().toLowerCase()
+      : ''
+  if (o === 'vertical' || o === 'horizontal' || o === 'square' || o === 'free') {
+    return o
+  }
+  return null
+}
+
+function coerceDimension(rawDimension) {
+  if (typeof rawDimension !== 'number' || Number.isNaN(rawDimension)) {
+    return undefined
+  }
+  const n = Math.floor(rawDimension)
+  if (n < 32 || n > 8192) return undefined
+  return n
+}
+
+function normalizeLocalId(rawId) {
+  if (typeof rawId !== 'string') return `slide_${crypto.randomUUID()}`
+  const id = rawId.trim()
+  return id ? id : `slide_${crypto.randomUUID()}`
+}
+
+function makeStableSceneCode(novelId, localId) {
+  const nid = typeof novelId === 'bigint' ? novelId.toString(36) : String(novelId)
+  const raw = `${nid}:${localId}`
+  const hash = crypto.createHash('sha1').update(raw).digest('hex').slice(0, 32)
+  return `sc2_${nid}_${hash}`.slice(0, 50)
+}
+
 function getSlideTextContent(slide) {
+  const legacyManga =
+    slide?.mangaData && typeof slide.mangaData === 'object'
+      ? slide.mangaData
+      : null
+  const legacyPanels = Array.isArray(legacyManga?.panels)
+    ? legacyManga.panels
+    : []
+  const legacyNodes = legacyPanels.flatMap((panel) =>
+    Array.isArray(panel?.nodes) ? panel.nodes : [],
+  )
+
   const chunk =
     slide?.textData ??
     slide?.illustrationData ??
     slide?.coverData ??
-    slide?.mangaData ??
+    (legacyManga
+      ? {
+          intentNotes: 'Converted from legacy manga payload',
+          backgroundColor: '#FFFFFF',
+          layers: [
+            {
+              id: `legacy_${crypto.randomUUID()}`,
+              name: 'Legacy layer',
+              color: '#a78bfa',
+              visible: true,
+              locked: false,
+              opacity: 1,
+              blendMode: 'source-over',
+              layerKind: 'paint',
+              nodes: legacyNodes,
+            },
+          ],
+        }
+      : null) ??
     slide?.vnData ??
     null
 
@@ -72,6 +141,13 @@ const syncProject = asyncHandler(async (req, res) => {
     if (!project || typeof project !== 'object' || !project.title) {
       return res.status(400).json(ApiResponse.error('Invalid project data'))
     }
+    if (!Array.isArray(project.slides)) {
+      return res.status(400).json(ApiResponse.error('Invalid project slides'))
+    }
+    if (project.slides.length > 1000) {
+      return res.status(400).json(ApiResponse.error('Too many slides'))
+    }
+
     if (!userId || typeof userId !== 'number') {
       return res.status(401).json(ApiResponse.error('Authorization required'))
     }
@@ -89,10 +165,7 @@ const syncProject = asyncHandler(async (req, res) => {
         ? project.novelId.trim()
         : null
 
-    const orientationFromSlides =
-      project.slides?.[0]?.orientation != null
-        ? String(project.slides[0].orientation).slice(0, 20)
-        : null
+    const orientationFromSlides = coerceOrientation(project.slides[0]?.orientation)
 
     let novel
     if (pNovelId && /^\d+$/.test(pNovelId)) {
@@ -140,36 +213,30 @@ const syncProject = asyncHandler(async (req, res) => {
     console.log('[SyncController] Novel upserted:', novel.id.toString())
 
     const syncedSlides = []
+    const seenLocalIds = new Set()
 
-    const slides = Array.isArray(project.slides) ? project.slides : []
+    const slides = project.slides
     console.log('[SyncController] Syncing', slides.length, 'slides...')
     for (let index = 0; index < slides.length; index++) {
       const slide = slides[index]
       if (!slide || typeof slide !== 'object') continue
 
-      const localId = slide.id
+      const localId = normalizeLocalId(slide.id)
+      if (seenLocalIds.has(localId)) {
+        return res.status(400).json(
+          ApiResponse.error(`Duplicate slide id in payload: ${localId}`),
+        )
+      }
+      seenLocalIds.add(localId)
       const sceneOrder =
         typeof slide.order === 'number' && !Number.isNaN(slide.order)
-          ? Math.floor(slide.order)
+          ? Math.max(0, Math.floor(slide.order))
           : index
-      const sceneWidth =
-        typeof slide.width === 'number' && !Number.isNaN(slide.width)
-          ? Math.floor(slide.width)
-          : undefined
-      const sceneHeight =
-        typeof slide.height === 'number' && !Number.isNaN(slide.height)
-          ? Math.floor(slide.height)
-          : undefined
+      const sceneWidth = coerceDimension(slide.width)
+      const sceneHeight = coerceDimension(slide.height)
 
-      const sceneType =
-        typeof slide.type === 'string' && slide.type.trim()
-          ? slide.type.trim().slice(0, 20)
-          : 'vn'
-
-      const orientation =
-        typeof slide.orientation === 'string' && slide.orientation.trim()
-          ? slide.orientation.trim().slice(0, 20)
-          : null
+      const normalizedSceneType = coerceSceneType(slide.type)
+      const orientation = coerceOrientation(slide.orientation)
 
       const textContent = getSlideTextContent(slide)
 
@@ -192,7 +259,7 @@ const syncProject = asyncHandler(async (req, res) => {
                 ? slide.name.trim().slice(0, 150)
                 : null,
             orderNumber: sceneOrder,
-            sceneType,
+            sceneType: normalizedSceneType,
             orientation: orientation ?? undefined,
             width: sceneWidth ?? undefined,
             height: sceneHeight ?? undefined,
@@ -200,31 +267,64 @@ const syncProject = asyncHandler(async (req, res) => {
           },
         })
       } else {
-        const sceneCodeBase = `slide_${localId ?? crypto.randomUUID()}`
-        const sceneCode = sceneCodeBase.slice(0, 50)
+        const sceneCode = makeStableSceneCode(novelId, localId)
+        const sceneData = {
+          vnId: novelId,
+          sceneCode,
+          title:
+            typeof slide.name === 'string' && slide.name.trim()
+              ? slide.name.trim().slice(0, 150)
+              : null,
+          orderNumber: sceneOrder,
+          sceneType: normalizedSceneType,
+          orientation: orientation ?? undefined,
+          width: sceneWidth ?? undefined,
+          height: sceneHeight ?? undefined,
+          textContent,
+        }
 
-        scene = await prisma.scene.create({
-          data: {
-            vnId: novelId,
-            sceneCode,
-            title:
-              typeof slide.name === 'string' && slide.name.trim()
-                ? slide.name.trim().slice(0, 150)
-                : null,
-            orderNumber: sceneOrder,
-            sceneType,
-            orientation: orientation ?? undefined,
-            width: sceneWidth ?? undefined,
-            height: sceneHeight ?? undefined,
-            textContent,
-          },
+        const existing = await prisma.scene.findUnique({
+          where: { sceneCode },
+          select: { id: true, vnId: true },
         })
+        if (existing) {
+          if (existing.vnId !== novelId) {
+            throw httpError(
+              `Scene code collision detected for ${localId}. Retry after regenerating slide id.`,
+              409,
+            )
+          }
+          scene = await prisma.scene.update({
+            where: { id: existing.id },
+            data: sceneData,
+          })
+        } else {
+          try {
+            scene = await prisma.scene.create({ data: sceneData })
+          } catch (err) {
+            if (!(err && typeof err === 'object' && err.code === 'P2002')) {
+              throw err
+            }
+            // Race-safe recovery: another request created same sceneCode.
+            const raced = await prisma.scene.findUnique({
+              where: { sceneCode },
+              select: { id: true, vnId: true },
+            })
+            if (!raced || raced.vnId !== novelId) {
+              throw httpError(
+                `Scene code collision detected for ${localId}. Retry after regenerating slide id.`,
+                409,
+              )
+            }
+            scene = await prisma.scene.update({
+              where: { id: raced.id },
+              data: sceneData,
+            })
+          }
+        }
       }
 
-      syncedSlides.push({
-        localId: String(localId),
-        backendId: scene.id.toString(),
-      })
+      syncedSlides.push({ localId, backendId: scene.id.toString() })
     }
 
     console.log('[SyncController] All slides synced:', syncedSlides)

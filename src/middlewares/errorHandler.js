@@ -25,6 +25,15 @@ function errorHandler(err, req, res, next) {
   if (err.code === 'P2025') {
     return res.status(404).json(ApiResponse.error('Registo não encontrado'))
   }
+  if (err.code === 'P2021' || err.code === 'P2022') {
+    return res
+      .status(500)
+      .json(
+        ApiResponse.error(
+          'Database schema out of date. Run migrations/schema sync and restart backend.',
+        ),
+      )
+  }
 
   // JWT errors
   if (err.name === 'TokenExpiredError') {
