@@ -3,6 +3,7 @@
 const express = require('express')
 const router = express.Router()
 const { authMiddleware } = require('../middlewares/auth.middleware')
+const { assertAssetOwnership } = require('../middlewares/assertOwnership')
 const assetsController = require('../controllers/assets.controller')
 const { uploadBuffer, isAzureConfigured } = require('../services/blob.service')
 
@@ -45,6 +46,11 @@ router.get('/test-azure', authMiddleware, async (_req, res) => {
 
 router.post('/upload', authMiddleware, ...assetsController.uploadAsset)
 router.get('/', authMiddleware, assetsController.getAssets)
-router.delete('/:id', authMiddleware, assetsController.deleteAsset)
+router.delete(
+  '/:id',
+  authMiddleware,
+  assertAssetOwnership('id'),
+  assetsController.deleteAsset,
+)
 
 module.exports = router

@@ -2,12 +2,24 @@
   "name": "drawtale-backend",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "src/server.js",
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
+    "postinstall": "prisma generate",
     "smoke:novel-metadata": "node scripts/smoke-novel-metadata.cjs",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "db:check": "node scripts/check-db-schema.cjs",
+    "db:align-ratings": "node scripts/apply-ratings-schema.cjs",
+    "db:align-reactions": "node scripts/apply-reactions-schema.cjs",
+    "db:align-all": "node scripts/db-align-all.cjs",
+    "db:verify-recent": "node scripts/verify-recent-schema.cjs",
+    "db:fix-vnassets-trigger": "node scripts/fix-vnassets-trigger.cjs",
+    "smoke:reactions": "node scripts/smoke-reactions.cjs",
+    "smoke:avatar-upload": "node scripts/smoke-avatar-upload.cjs",
+    "test": "npm run db:verify-recent && npm run smoke:reactions"
+  },
+  "prisma": {
+    "seed": "node prisma/seed.js"
   },
   "keywords": [],
   "author": "",
@@ -21,12 +33,16 @@
     "cors": "^2.8.6",
     "dotenv": "^17.3.1",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.5.2",
+    "file-type": "^16.5.4",
+    "helmet": "^8.2.0",
     "jsonwebtoken": "^9.0.3",
     "mssql": "^12.2.1",
     "multer": "^2.1.1",
     "prisma": "^7.6.0",
     "resend": "^6.9.4",
     "sharp": "^0.34.5",
-    "swagger-ui-express": "^5.0.1"
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^4.4.3"
   }
 }

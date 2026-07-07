@@ -1,45 +1,42 @@
 'use strict'
 
-const jwt = require('jsonwebtoken')
+const {
+  generateAccessToken,
+  generateRefreshToken,
+  verifyAccessToken,
+  verifyRefreshToken,
+} = require('../lib/tokens')
 
-const ACCESS_SECRET = process.env.JWT_SECRET
-const REFRESH_SECRET =
-  process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET
-const ACCESS_EXPIRES =
-  process.env.JWT_ACCESS_EXPIRES_IN ||
-  process.env.JWT_ACCESS_EXPIRES ||
-  '15m'
-const REFRESH_EXPIRES =
-  process.env.JWT_REFRESH_EXPIRES_IN ||
-  process.env.JWT_REFRESH_EXPIRES ||
-  '30d'
-
+/** @deprecated Use lib/tokens.js directly */
 function signAccess(payload) {
-  if (!ACCESS_SECRET) {
-    throw new Error('JWT_SECRET is not configured')
-  }
-  return jwt.sign(payload, ACCESS_SECRET, { expiresIn: ACCESS_EXPIRES })
+  return generateAccessToken({
+    id: parseInt(String(payload.sub), 10),
+    role: { name: payload.role || 'reader' },
+  })
 }
 
+/** @deprecated Use lib/tokens.js directly */
 function signRefresh(payload) {
-  if (!REFRESH_SECRET) {
-    throw new Error('JWT_REFRESH_SECRET or JWT_SECRET is not configured')
-  }
-  return jwt.sign(payload, REFRESH_SECRET, { expiresIn: REFRESH_EXPIRES })
+  return generateRefreshToken({
+    id: parseInt(String(payload.sub), 10),
+  })
 }
 
 function verifyAccess(token) {
-  if (!ACCESS_SECRET) {
-    throw new Error('JWT_SECRET is not configured')
-  }
-  return jwt.verify(token, ACCESS_SECRET)
+  return verifyAccessToken(token)
 }
 
 function verifyRefresh(token) {
-  if (!REFRESH_SECRET) {
-    throw new Error('JWT_REFRESH_SECRET or JWT_SECRET is not configured')
-  }
-  return jwt.verify(token, REFRESH_SECRET)
+  return verifyRefreshToken(token)
 }
 
-module.exports = { signAccess, signRefresh, verifyAccess, verifyRefresh }
+module.exports = {
+  signAccess,
+  signRefresh,
+  verifyAccess,
+  verifyRefresh,
+  generateAccessToken,
+  generateRefreshToken,
+  verifyAccessToken,
+  verifyRefreshToken,
+}

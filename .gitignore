@@ -2,5 +2,9 @@ node_modules
 uploads/
 # Keep environment variables out of version control
 .env
+.azure-appsettings.json
+deploy.zip
+azure-logs.zip
+azure-logs-extract/
 
 /generated/prisma

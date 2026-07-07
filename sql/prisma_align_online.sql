@@ -315,3 +315,79 @@ BEGIN
     ON dbo.visual_novels (featured, featured_order, updated_at DESC);
 END
 GO
+
+-- reading structure: continuous (global rating) vs anthology (per-scene ratings)
+IF COL_LENGTH('dbo.visual_novels', 'reading_structure') IS NULL
+BEGIN
+  ALTER TABLE dbo.visual_novels
+    ADD reading_structure VARCHAR(20) NOT NULL
+      CONSTRAINT DF_visual_novels_reading_structure DEFAULT 'continuous';
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'scene_ratings' AND schema_id = SCHEMA_ID('dbo'))
+BEGIN
+  CREATE TABLE dbo.scene_ratings (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    scene_id BIGINT NOT NULL,
+    user_id INT NOT NULL,
+    score INT NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_scene_ratings_created DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2 NOT NULL CONSTRAINT DF_scene_ratings_updated DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_scene_ratings_scene FOREIGN KEY (scene_id) REFERENCES dbo.scenes(id) ON DELETE CASCADE,
+    CONSTRAINT FK_scene_ratings_user FOREIGN KEY (user_id) REFERENCES dbo.users(id),
+    CONSTRAINT UQ_scene_ratings_scene_user UNIQUE (scene_id, user_id)
+  );
+END
+GO
+
+IF NOT EXISTS (
+  SELECT 1
+  FROM sys.indexes
+  WHERE name = 'IX_scene_ratings_scene_user'
+    AND object_id = OBJECT_ID('dbo.scene_ratings')
+)
+BEGIN
+  CREATE INDEX IX_scene_ratings_scene_user
+    ON dbo.scene_ratings (scene_id, user_id);
+END
+GO
+
+-- Legacy INSTEAD OF INSERT trigger breaks Prisma vnAsset.create (P2025 after insert).
+-- Application computes asset_hash in assets.controller.js.
+IF EXISTS (
+  SELECT 1 FROM sys.triggers
+  WHERE name = 'trg_vn_assets_generate_hash'
+    AND parent_id = OBJECT_ID('dbo.vn_assets')
+)
+BEGIN
+  DROP TRIGGER dbo.trg_vn_assets_generate_hash;
+END
+GO
+
+-- novel_reactions: gosto / não gosto (separado de favoritos)
+IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'novel_reactions' AND schema_id = SCHEMA_ID('dbo'))
+BEGIN
+  CREATE TABLE dbo.novel_reactions (
+    id BIGINT IDENTITY(1,1) NOT NULL PRIMARY KEY,
+    novel_id BIGINT NOT NULL,
+    user_id INT NOT NULL,
+    type VARCHAR(10) NOT NULL,
+    created_at DATETIME2 NOT NULL CONSTRAINT DF_novel_reactions_created DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2 NOT NULL CONSTRAINT DF_novel_reactions_updated DEFAULT SYSUTCDATETIME(),
+    CONSTRAINT FK_novel_reactions_novel FOREIGN KEY (novel_id) REFERENCES dbo.visual_novels(id),
+    CONSTRAINT FK_novel_reactions_user FOREIGN KEY (user_id) REFERENCES dbo.users(id),
+    CONSTRAINT UQ_novel_reactions_novel_user UNIQUE (novel_id, user_id)
+  );
+END
+GO
+
+IF NOT EXISTS (
+  SELECT 1 FROM sys.indexes
+  WHERE name = 'IX_novel_reactions_novel_type'
+    AND object_id = OBJECT_ID('dbo.novel_reactions')
+)
+BEGIN
+  CREATE INDEX IX_novel_reactions_novel_type ON dbo.novel_reactions (novel_id, type);
+END
+GO

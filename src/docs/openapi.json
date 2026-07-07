@@ -20,7 +20,8 @@
     { "name": "Auth", "description": "Registo, login, refresh" },
     { "name": "Assets", "description": "Upload de imagens" },
     { "name": "Novels", "description": "Novels (CRUD)" },
-    { "name": "Scenes", "description": "Cenas (CRUD)" }
+    { "name": "Scenes", "description": "Cenas (CRUD)" },
+    { "name": "Social", "description": "Reações, favoritos, ratings" }
   ],
   "components": {
     "securitySchemes": {
@@ -703,6 +704,103 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/novels/{id}/like": {
+      "post": {
+        "tags": ["Social"],
+        "summary": "Gosto / remover gosto (toggle)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "reaction, likeCount, dislikeCount, reactionScore, liked",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiSuccess" } } }
+          }
+        }
+      }
+    },
+    "/api/novels/{id}/dislike": {
+      "post": {
+        "tags": ["Social"],
+        "summary": "Não gosto / remover (toggle)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "reaction, likeCount, dislikeCount, reactionScore, disliked",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiSuccess" } } }
+          }
+        }
+      }
+    },
+    "/api/novels/{id}/favourite": {
+      "post": {
+        "tags": ["Social"],
+        "summary": "Favorito biblioteca (toggle, separado de gostos)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "favourited: boolean",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ApiSuccess" } } }
+          }
+        }
+      }
+    },
+    "/api/novels/{id}/rate": {
+      "post": {
+        "tags": ["Social"],
+        "summary": "Rating 1–5 da obra (apenas readingStructure=continuous)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["score"],
+                "properties": { "score": { "type": "integer", "minimum": 1, "maximum": 5 } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "avgRating, ratingsCount, userRating" }
+        }
+      }
+    },
+    "/api/novels/{id}/scenes/{sceneId}/rate": {
+      "post": {
+        "tags": ["Social"],
+        "summary": "Rating 1–5 por capítulo (apenas readingStructure=anthology / Drawtale)",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "sceneId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["score"],
+                "properties": { "score": { "type": "integer", "minimum": 1, "maximum": 5 } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "sceneId, avgRating, ratingsCount, userRating" }
         }
       }
     },

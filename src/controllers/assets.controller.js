@@ -5,8 +5,10 @@ const sharp = require('sharp')
 const { getPrisma } = require('../lib/prisma')
 const { asyncHandler } = require('../utils/asyncHandler')
 const { ApiResponse } = require('../utils/ApiResponse')
-const { uploadAsset: uploadAssetMulter } = require('../middleware/uploadAssetMulter')
+const { uploadAsset: uploadAssetMulter } = require('../middlewares/uploadAssetMulter')
 const blobService = require('../services/blob.service')
+const { LIMITS } = require('../lib/businessRules')
+const FileType = require('file-type')
 
 function httpError(message, statusCode) {
   const err = new Error(message)
@@ -88,18 +90,25 @@ function parseOptionalBigInt(value) {
   }
 }
 
-function parseOptionalInt(value) {
-  if (value == null || value === '') return null
-  const n = parseInt(String(value), 10)
-  if (Number.isNaN(n)) throw httpError('Invalid uploadedBy', 400)
-  return n
-}
 
 const uploadAsset = [
   uploadAssetMulter,
   asyncHandler(async (req, res) => {
     if (!req.file?.buffer) {
       throw httpError('File is required (field name: file)', 400)
+    }
+
+    if (req.file.size > LIMITS.MAX_ASSET_SIZE_BYTES) {
+      throw httpError('Ficheiro demasiado grande (máx 20MB).', 413)
+    }
+
+    if (!LIMITS.ALLOWED_IMAGE_TYPES.includes(req.file.mimetype)) {
+      throw httpError('Tipo de ficheiro não permitido.', 415)
+    }
+
+    const detected = await FileType.fromBuffer(req.file.buffer)
+    if (!detected || !LIMITS.ALLOWED_IMAGE_TYPES.includes(detected.mime)) {
+      throw httpError('Conteúdo do ficheiro inválido.', 415)
     }
 
     const assetHash = sha256(req.file.buffer)
@@ -128,30 +137,46 @@ const uploadAsset = [
 
     const originalMimeType = ext === 'png' ? 'image/png' : 'image/jpeg'
 
-    const originalUpload = await blobService.uploadBuffer(originalBuffer, {
-      originalName: `asset.${ext}`,
-      mimeType: originalMimeType,
-      folder: 'originals',
-      userId: userId.toString(),
-    })
+    let originalUpload
+    let thumbUpload
+    try {
+      originalUpload = await blobService.uploadBuffer(originalBuffer, {
+        originalName: `asset.${ext}`,
+        mimeType: originalMimeType,
+        folder: 'originals',
+        userId: userId.toString(),
+      })
 
-    const thumbUpload = await blobService.uploadBuffer(thumbBuffer, {
-      originalName: 'thumbnail.jpg',
-      mimeType: 'image/jpeg',
-      folder: 'thumbnails',
-      userId: userId.toString(),
-    })
+      thumbUpload = await blobService.uploadBuffer(thumbBuffer, {
+        originalName: 'thumbnail.jpg',
+        mimeType: 'image/jpeg',
+        folder: 'thumbnails',
+        userId: userId.toString(),
+      })
+    } catch (uploadErr) {
+      console.error('[assets] blob upload failed:', uploadErr.message)
+      throw httpError('Falha ao guardar imagem no storage', 502)
+    }
 
     const originalUrl = originalUpload.url
     const thumbnailUrl = thumbUpload.url
 
     const vnId = parseOptionalBigInt(req.body?.vnId)
+    if (vnId != null) {
+      const owned = await prisma.visualNovel.findFirst({
+        where: { id: vnId, authorId: userId },
+        select: { id: true },
+      })
+      if (!owned) {
+        throw httpError('Visual novel not found', 404)
+      }
+    }
+
     const assetType =
       typeof req.body?.assetType === 'string' && req.body.assetType.trim()
         ? req.body.assetType.trim().slice(0, 30)
         : 'image'
-    const uploadedBy =
-      parseOptionalInt(req.body?.uploadedBy) ?? userId
+    const uploadedBy = userId
 
     let created
     try {
@@ -182,6 +207,11 @@ const uploadAsset = [
             }),
           )
         }
+      }
+      if (e.code === 'P2025') {
+        console.error(
+          '[assets] vnAsset.create returned P2025 — check for INSTEAD OF INSERT triggers on vn_assets',
+        )
       }
       throw e
     }
@@ -227,7 +257,7 @@ const getAssets = asyncHandler(async (req, res) => {
 })
 
 const deleteAsset = asyncHandler(async (req, res) => {
-  const id = (() => {
+  const id = req.resourceId ?? (() => {
     try {
       return BigInt(req.params.id)
     } catch {
@@ -236,23 +266,6 @@ const deleteAsset = asyncHandler(async (req, res) => {
   })()
 
   const prisma = getPrisma()
-  const row = await prisma.vnAsset.findUnique({
-    where: { id },
-    include: {
-      vn: { select: { authorId: true } },
-    },
-  })
-  if (!row) {
-    throw httpError('Asset not found', 404)
-  }
-
-  const userId = req.user.id
-  const isUploader = row.uploadedBy === userId
-  const isNovelAuthor = row.vn && row.vn.authorId === userId
-  if (!isUploader && !isNovelAuthor) {
-    throw httpError('Forbidden', 403)
-  }
-
   await prisma.vnAsset.delete({ where: { id } })
   res.json(ApiResponse.success({ deleted: true, id: id.toString() }))
 })

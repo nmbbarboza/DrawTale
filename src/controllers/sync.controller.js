@@ -102,12 +102,47 @@ function getSlideTextContent(slide) {
   return JSON.stringify(chunk ?? {})
 }
 
-async function assertNovelOwned(prisma, novelId, userId) {
-  const novel = await prisma.visualNovel.findFirst({
+async function findOwnedNovel(prisma, novelId, userId) {
+  return prisma.visualNovel.findFirst({
     where: { id: novelId, authorId: userId },
     select: { id: true },
   })
-  if (!novel) throw httpError('Visual novel not found', 404)
+}
+
+/**
+ * Create or update a novel by title when novelId is missing or stale (local file from another env).
+ */
+async function upsertNovelByTitle(
+  prisma,
+  userId,
+  title,
+  description,
+  orientationFromSlides,
+) {
+  const existingByTitle = await prisma.visualNovel.findFirst({
+    where: { authorId: userId, title },
+    select: { id: true },
+  })
+  if (existingByTitle) {
+    return prisma.visualNovel.update({
+      where: { id: existingByTitle.id },
+      data: {
+        title,
+        description,
+        updatedAt: new Date(),
+        orientation: orientationFromSlides ?? undefined,
+      },
+    })
+  }
+  return prisma.visualNovel.create({
+    data: {
+      title,
+      description,
+      authorId: userId,
+      status: 'draft',
+      orientation: orientationFromSlides ?? 'vertical',
+    },
+  })
 }
 
 async function assertSceneOwned(prisma, sceneId, userId) {
@@ -170,25 +205,11 @@ const syncProject = asyncHandler(async (req, res) => {
     let novel
     if (pNovelId && /^\d+$/.test(pNovelId)) {
       const novelId = BigInt(pNovelId)
-      await assertNovelOwned(prisma, novelId, userId)
-      await assertUniqueTitleForAuthor(prisma, userId, title, novelId)
-      novel = await prisma.visualNovel.update({
-        where: { id: novelId },
-        data: {
-          title,
-          description,
-          updatedAt: new Date(),
-          orientation: orientationFromSlides ?? undefined,
-        },
-      })
-    } else {
-      const existingByTitle = await prisma.visualNovel.findFirst({
-        where: { authorId: userId, title },
-        select: { id: true },
-      })
-      if (existingByTitle) {
+      const owned = await findOwnedNovel(prisma, novelId, userId)
+      if (owned) {
+        await assertUniqueTitleForAuthor(prisma, userId, title, novelId)
         novel = await prisma.visualNovel.update({
-          where: { id: existingByTitle.id },
+          where: { id: novelId },
           data: {
             title,
             description,
@@ -197,16 +218,25 @@ const syncProject = asyncHandler(async (req, res) => {
           },
         })
       } else {
-        novel = await prisma.visualNovel.create({
-          data: {
-            title,
-            description,
-            authorId: userId,
-            status: 'draft',
-            orientation: orientationFromSlides ?? 'vertical',
-          },
-        })
+        console.warn(
+          `[SyncController] Stale novelId ${pNovelId} for user ${userId} — upserting by title`,
+        )
+        novel = await upsertNovelByTitle(
+          prisma,
+          userId,
+          title,
+          description,
+          orientationFromSlides,
+        )
       }
+    } else {
+      novel = await upsertNovelByTitle(
+        prisma,
+        userId,
+        title,
+        description,
+        orientationFromSlides,
+      )
     }
 
     const novelId = novel.id
@@ -246,12 +276,25 @@ const syncProject = asyncHandler(async (req, res) => {
           : null
 
       let scene
-      if (slideBackendId && /^\d+$/.test(slideBackendId)) {
-        const sceneId = BigInt(slideBackendId)
-        await assertSceneOwned(prisma, sceneId, userId)
+      const sceneIdForUpdate =
+        slideBackendId && /^\d+$/.test(slideBackendId)
+          ? BigInt(slideBackendId)
+          : null
+      const ownedScene =
+        sceneIdForUpdate != null
+          ? await prisma.scene.findFirst({
+              where: { id: sceneIdForUpdate },
+              include: { vn: { select: { authorId: true, id: true } } },
+            })
+          : null
+      const canUpdateExistingScene =
+        ownedScene &&
+        ownedScene.vn?.authorId === userId &&
+        ownedScene.vnId === novelId
 
+      if (canUpdateExistingScene && sceneIdForUpdate != null) {
         scene = await prisma.scene.update({
-          where: { id: sceneId },
+          where: { id: sceneIdForUpdate },
           data: {
             vnId: novelId,
             title:
@@ -267,6 +310,11 @@ const syncProject = asyncHandler(async (req, res) => {
           },
         })
       } else {
+        if (slideBackendId && !canUpdateExistingScene) {
+          console.warn(
+            `[SyncController] Ignoring stale slide backendId ${slideBackendId} for novel ${novelId}`,
+          )
+        }
         const sceneCode = makeStableSceneCode(novelId, localId)
         const sceneData = {
           vnId: novelId,
@@ -325,6 +373,30 @@ const syncProject = asyncHandler(async (req, res) => {
       }
 
       syncedSlides.push({ localId, backendId: scene.id.toString() })
+    }
+
+    const syncedSceneIds = syncedSlides.map((s) => BigInt(s.backendId))
+    const existingScenes = await prisma.scene.findMany({
+      where: { vnId: novelId },
+      select: { id: true },
+    })
+    const orphanIds = existingScenes
+      .map((s) => s.id)
+      .filter((id) => !syncedSceneIds.some((sid) => sid === id))
+
+    if (orphanIds.length > 0) {
+      await prisma.choice.updateMany({
+        where: { nextSceneId: { in: orphanIds } },
+        data: { nextSceneId: null },
+      })
+      const removed = await prisma.scene.deleteMany({
+        where: { id: { in: orphanIds }, vnId: novelId },
+      })
+      console.log(
+        '[SyncController] Removed orphaned scenes:',
+        orphanIds.map((id) => id.toString()),
+        `count=${removed.count}`,
+      )
     }
 
     console.log('[SyncController] All slides synced:', syncedSlides)

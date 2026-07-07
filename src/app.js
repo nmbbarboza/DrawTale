@@ -4,6 +4,7 @@ require('dotenv').config()
 
 const path = require('node:path')
 const express = require('express')
+const helmet = require('helmet')
 const swaggerUi = require('swagger-ui-express')
 const cors = require('cors')
 const authRoutes = require('./routes/auth.routes')
@@ -15,7 +16,7 @@ const {
   novelRouter: variablesNovelRouter,
   rootRouter: variablesRootRouter,
 } = require('./routes/variables.routes')
-const { skipAuthForApiAuthRoutes } = require('./middleware/auth.middleware')
+const { skipAuthForApiAuthRoutes } = require('./middlewares/globalAuth.middleware')
 const syncRouter = require('./routes/sync.routes')
 const novelsRouter = require('./routes/novels.routes')
 const scenesRouter = require('./routes/scenes.routes')
@@ -26,12 +27,39 @@ const adminRouter = require('./routes/admin.routes')
 const communityRouter = require('./routes/community.routes')
 const communitiesRouter = require('./routes/communities.routes')
 const notificationsRouter = require('./routes/notifications.routes')
+const friendsRouter = require('./routes/friends.routes')
+const chatRouter = require('./routes/chat.routes')
 const commentsRouter = require('./routes/comments.routes')
 const { errorHandler } = require('./middlewares/errorHandler')
 const { ApiResponse } = require('./utils/ApiResponse')
 const openapiSpec = require('./docs/openapi.json')
 
 const app = express()
+
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: [
+          "'self'",
+          'data:',
+          'https://drawtalestorage.blob.core.windows.net',
+        ],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+      },
+    },
+    hsts: {
+      maxAge: 31536000,
+      includeSubDomains: true,
+      preload: true,
+    },
+  }),
+)
 
 const clientOrigins = process.env.CLIENT_ORIGIN
   ? process.env.CLIENT_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
@@ -54,7 +82,12 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Drawtale-Client',
+      'Accept',
+    ],
   }),
 )
 app.use(express.json({ limit: '50mb' }))
@@ -107,6 +140,8 @@ apiRouter.use('/admin', adminRouter)
 apiRouter.use('/community', communityRouter)
 apiRouter.use('/communities', communitiesRouter)
 apiRouter.use('/notifications', notificationsRouter)
+apiRouter.use('/friends', friendsRouter)
+apiRouter.use('/chat', chatRouter)
 apiRouter.use('/comments', commentsRouter)
 apiRouter.use('/novels/:novelId/characters', charactersNovelRouter)
 apiRouter.use('/characters', charactersRootRouter)

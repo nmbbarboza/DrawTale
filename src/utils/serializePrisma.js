@@ -27,6 +27,7 @@ function serializeVisualNovel(row) {
     ageRating: row.ageRating ?? null,
     language: row.language ?? null,
     visibility: row.visibility ?? null,
+    readingStructure: row.readingStructure ?? 'continuous',
     isAdult: row.isAdult,
     forkedFromId:
       row.forkedFromId != null ? row.forkedFromId.toString() : null,

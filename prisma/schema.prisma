@@ -23,7 +23,10 @@ model User {
   email               String                  @unique @db.VarChar(100)
   passwordHash        String                  @map("password_hash") @db.VarChar(255)
   avatarUrl           String?                 @map("avatar_url") @db.VarChar(255)
+  bannerUrl           String?                 @map("banner_url") @db.VarChar(255)
   bio                 String?                 @db.Text
+  presenceStatus      String                  @default("offline") @map("presence_status") @db.VarChar(20)
+  lastSeenAt          DateTime?               @map("last_seen_at")
   roleId              Int                     @default(1) @map("role_id")
   isVerified          Boolean                 @default(false) @map("is_verified")
   originalityScore    Int                     @default(100) @map("originality_score")
@@ -34,14 +37,24 @@ model User {
   /// *
   /// * Quando a conta foi ativada pela primeira vez na app Android (fluxo código).
   mobileActivatedAt   DateTime?               @map("mobile_activated_at")
+  passwordChangedAt   DateTime?               @map("password_changed_at")
+  isBanned            Boolean                 @default(false) @map("is_banned")
+  refreshTokens       RefreshToken[]
+  userRevokeAll       UserRevokeAll?
   commentLikes        CommentLike[]
+  editorialPosts      EditorialPost[]
   communityPosts      CommunityPost[]
+  postComments        PostComment[]
+  postLikes           PostLike[]
+  postCommentLikes    PostCommentLike[]
   desktopChallenges   DesktopLoginChallenge[]
   downloads           DownloadOffline[]
   moderations         ModerationQueue[]
   comments            NovelComment[]
   favorites           NovelFavorite[]
+  reactions           NovelReaction[]
   ratings             NovelRating[]
+  sceneRatings        SceneRating[]
   reports             Report[]
   trustedDevices      TrustedDevice[]
   following           UserFollow[]            @relation("UserFollowing")
@@ -55,6 +68,13 @@ model User {
   novelViews          NovelView[]
   notifications       Notification[]    @relation("UserNotifications")
   notificationsSent   Notification[]    @relation("NotificationActor")
+  friendRequestsSent     FriendRequest[] @relation("FriendRequestsSent")
+  friendRequestsReceived FriendRequest[] @relation("FriendRequestsReceived")
+  friendshipsAsA         Friendship[]    @relation("FriendshipUserA")
+  friendshipsAsB         Friendship[]    @relation("FriendshipUserB")
+  conversationsAsA       DirectConversation[] @relation("ConversationUserA")
+  conversationsAsB       DirectConversation[] @relation("ConversationUserB")
+  directMessagesSent     DirectMessage[] @relation("DirectMessageSender")
 
   @@map("users")
 }
@@ -110,12 +130,15 @@ model VisualNovel {
   ageRating        String?           @map("age_rating") @db.VarChar(30)
   language         String?           @map("language") @db.VarChar(20)
   visibility       String?           @map("visibility") @db.VarChar(20)
+  /// continuous = avaliação global da obra; anthology = avaliação por cena/capítulo
+  readingStructure String            @default("continuous") @map("reading_structure") @db.VarChar(20)
   characters       Character[]
-  communityPosts   CommunityPost[]
+  editorialPosts   EditorialPost[]
   downloads        DownloadOffline[]
   moderations      ModerationQueue[]
   comments         NovelComment[]
   favorites        NovelFavorite[]
+  reactions        NovelReaction[]
   ratings          NovelRating[]
   reports          Report[]
   scenes           Scene[]
@@ -133,7 +156,8 @@ model VisualNovel {
   @@map("visual_novels")
 }
 
-model CommunityPost {
+/// Feed editorial global (ligado opcionalmente a uma novel).
+model EditorialPost {
   id            BigInt       @id @default(autoincrement())
   authorId      Int          @map("author_id")
   novelId       BigInt?      @map("novel_id")
@@ -155,22 +179,101 @@ model CommunityPost {
   @@map("community_posts")
 }
 
-/// Grupos / fóruns criados por utilizadores (Studio + app).
+/// Comunidades por género/tema (seed) ou criadas por utilizadores.
 model Community {
   id          BigInt   @id @default(autoincrement())
+  slug        String?  @unique @db.VarChar(80)
   name        String   @db.VarChar(100)
   description String?  @db.VarChar(500)
+  genre       String?  @db.VarChar(50)
+  coverUrl    String?  @map("cover_url") @db.VarChar(500)
+  iconUrl     String?  @map("icon_url") @db.VarChar(500)
   avatarUrl   String?  @map("avatar_url") @db.VarChar(500)
   isPublic    Boolean  @default(true) @map("is_public")
-  creatorId   Int      @map("creator_id")
+  creatorId   Int?     @map("creator_id")
   createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
-  creator       User              @relation("CreatedCommunities", fields: [creatorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  creator       User?             @relation("CreatedCommunities", fields: [creatorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   members       CommunityMember[]
+  posts         CommunityPost[]
   notifications Notification[]
 
+  @@index([genre], map: "IX_communities_genre")
+  @@index([slug], map: "IX_communities_slug")
   @@index([isPublic, createdAt(sort: Desc)], map: "IX_communities_public_created")
   @@map("communities")
+}
+
+/// Publicação numa comunidade (texto + imagem opcional).
+model CommunityPost {
+  id          BigInt   @id @default(autoincrement())
+  communityId BigInt   @map("community_id")
+  authorId    Int      @map("author_id")
+  title       String   @db.VarChar(200)
+  body        String   @db.NVarChar(Max)
+  imageUrl    String?  @map("image_url") @db.VarChar(500)
+  likeCount   Int      @default(0) @map("like_count")
+  isPinned    Boolean  @default(false) @map("is_pinned")
+  isLocked    Boolean  @default(false) @map("is_locked")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  community Community     @relation(fields: [communityId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  author    User          @relation(fields: [authorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  comments  PostComment[]
+  likes     PostLike[]
+
+  @@index([communityId, createdAt(sort: Desc)], map: "IX_community_forum_posts_community_created")
+  @@index([authorId], map: "IX_community_forum_posts_author")
+  @@map("community_forum_posts")
+}
+
+model PostComment {
+  id        BigInt   @id @default(autoincrement())
+  postId    BigInt   @map("post_id")
+  authorId  Int      @map("author_id")
+  parentId  BigInt?  @map("parent_id")
+  body      String   @db.VarChar(2000)
+  likeCount Int      @default(0) @map("like_count")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  post    CommunityPost    @relation(fields: [postId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  author  User             @relation(fields: [authorId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  parent  PostComment?     @relation("PostCommentReplies", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  replies PostComment[]    @relation("PostCommentReplies")
+  likes   PostCommentLike[]
+
+  @@index([postId, createdAt(sort: Asc)], map: "IX_post_comments_post_created")
+  @@index([parentId], map: "IX_post_comments_parent")
+  @@map("post_comments")
+}
+
+model PostLike {
+  id        BigInt   @id @default(autoincrement())
+  postId    BigInt   @map("post_id")
+  userId    Int      @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  post CommunityPost @relation(fields: [postId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([postId, userId], map: "UQ_post_likes_post_user")
+  @@map("post_likes")
+}
+
+model PostCommentLike {
+  id        BigInt   @id @default(autoincrement())
+  commentId BigInt   @map("comment_id")
+  userId    Int      @map("user_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  comment PostComment @relation(fields: [commentId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user    User        @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([commentId, userId], map: "UQ_post_comment_likes_comment_user")
+  @@map("post_comment_likes")
 }
 
 model CommunityMember {
@@ -289,6 +392,7 @@ model Scene {
   music             VnAsset?     @relation("MusicAsset", fields: [musicAssetId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   vn                VisualNovel? @relation(fields: [vnId], references: [id], onDelete: Cascade)
   progress          VnProgress[]
+  ratings           SceneRating[]
 
   @@map("scenes")
 }
@@ -420,6 +524,20 @@ model NovelRating {
   @@map("novel_ratings")
 }
 
+model SceneRating {
+  id        BigInt   @id @default(autoincrement())
+  sceneId   BigInt   @map("scene_id")
+  userId    Int      @map("user_id")
+  score     Int
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  scene     Scene    @relation(fields: [sceneId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user      User     @relation(fields: [userId], references: [id], onUpdate: NoAction)
+
+  @@unique([sceneId, userId])
+  @@map("scene_ratings")
+}
+
 model NovelFavorite {
   id        BigInt      @id @default(autoincrement())
   novelId   BigInt      @map("novel_id")
@@ -430,6 +548,21 @@ model NovelFavorite {
 
   @@unique([novelId, userId])
   @@map("novel_favorites")
+}
+
+/// Gosto / não gosto — distinto de favoritos (biblioteca).
+model NovelReaction {
+  id        BigInt      @id @default(autoincrement())
+  novelId   BigInt      @map("novel_id")
+  userId    Int         @map("user_id")
+  type      String      @db.VarChar(10)
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+  novel     VisualNovel @relation(fields: [novelId], references: [id], onUpdate: NoAction)
+  user      User        @relation(fields: [userId], references: [id], onUpdate: NoAction)
+
+  @@unique([novelId, userId])
+  @@map("novel_reactions")
 }
 
 model NovelComment {
@@ -473,6 +606,90 @@ model UserFollow {
 
   @@unique([followerId, followingId])
   @@map("user_follows")
+}
+
+model FriendRequest {
+  id         BigInt   @id @default(autoincrement())
+  senderId   Int      @map("sender_id")
+  receiverId Int      @map("receiver_id")
+  status     String   @default("pending") @db.VarChar(20)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  sender     User     @relation("FriendRequestsSent", fields: [senderId], references: [id], onUpdate: NoAction)
+  receiver   User     @relation("FriendRequestsReceived", fields: [receiverId], references: [id], onUpdate: NoAction)
+
+  @@unique([senderId, receiverId])
+  @@index([receiverId, status, createdAt(sort: Desc)])
+  @@map("friend_requests")
+}
+
+model Friendship {
+  id        BigInt   @id @default(autoincrement())
+  userAId   Int      @map("user_a_id")
+  userBId   Int      @map("user_b_id")
+  createdAt DateTime @default(now()) @map("created_at")
+  userA     User     @relation("FriendshipUserA", fields: [userAId], references: [id], onUpdate: NoAction)
+  userB     User     @relation("FriendshipUserB", fields: [userBId], references: [id], onUpdate: NoAction)
+
+  @@unique([userAId, userBId])
+  @@index([userAId])
+  @@index([userBId])
+  @@map("friendships")
+}
+
+model DirectConversation {
+  id        String          @id @db.VarChar(36)
+  userAId   Int             @map("user_a_id")
+  userBId   Int             @map("user_b_id")
+  createdAt DateTime        @default(now()) @map("created_at")
+  updatedAt DateTime        @updatedAt @map("updated_at")
+  userA     User            @relation("ConversationUserA", fields: [userAId], references: [id], onUpdate: NoAction)
+  userB     User            @relation("ConversationUserB", fields: [userBId], references: [id], onUpdate: NoAction)
+  messages  DirectMessage[]
+
+  @@unique([userAId, userBId])
+  @@map("direct_conversations")
+}
+
+model DirectMessage {
+  id             BigInt             @id @default(autoincrement())
+  conversationId String             @map("conversation_id") @db.VarChar(36)
+  senderId       Int                @map("sender_id")
+  body           String             @db.NVarChar(2000)
+  readAt         DateTime?          @map("read_at")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  conversation   DirectConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  sender         User               @relation("DirectMessageSender", fields: [senderId], references: [id], onUpdate: NoAction)
+
+  @@index([conversationId, createdAt(sort: Desc)])
+  @@map("direct_messages")
+}
+
+model RefreshToken {
+  jti       String   @id @db.VarChar(36)
+  userId    Int      @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model RevokedToken {
+  jti       String   @id @db.VarChar(36)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("revoked_tokens")
+}
+
+model UserRevokeAll {
+  userId    Int      @id @map("user_id")
+  revokedAt DateTime @map("revoked_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_revoke_all")
 }
 
 model sysdiagrams {

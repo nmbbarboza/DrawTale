@@ -237,6 +237,14 @@ function findSpriteForDialogue(dialogue, spriteNodes, charactersByName) {
   return best.sprite
 }
 
+const VN_END_TARGET = '__end__'
+
+function normalizeRuntimeSceneTarget(target, knownSceneIds) {
+  if (typeof target !== 'string' || !target.trim()) return null
+  if (target === VN_END_TARGET) return VN_END_TARGET
+  return knownSceneIds.has(target) ? target : null
+}
+
 function normalizeChoice(raw, i, variablesById, variablesByName) {
   if (!raw || typeof raw !== 'object') return null
   const choice = raw
@@ -705,10 +713,7 @@ async function getReadableNovelWithRuntime(prisma, novelId, user) {
   const knownSceneIds = new Set(runtimeScenes.map((scene) => scene.id))
   const hardenedScenes = runtimeScenes.map((scene) => ({
     ...scene,
-    nextSceneId:
-      typeof scene.nextSceneId === 'string' && knownSceneIds.has(scene.nextSceneId)
-        ? scene.nextSceneId
-        : null,
+    nextSceneId: normalizeRuntimeSceneTarget(scene.nextSceneId, knownSceneIds),
     unlockAfterSceneIds: normalizeStringArray(scene.unlockAfterSceneIds).filter((id) =>
       knownSceneIds.has(id),
     ),
@@ -721,11 +726,7 @@ async function getReadableNovelWithRuntime(prisma, novelId, user) {
       : [],
     choices: (scene.choices ?? []).map((choice) => ({
       ...choice,
-      nextSceneId:
-        typeof choice.nextSceneId === 'string' &&
-        knownSceneIds.has(choice.nextSceneId)
-          ? choice.nextSceneId
-          : null,
+      nextSceneId: normalizeRuntimeSceneTarget(choice.nextSceneId, knownSceneIds),
     })),
   }))
 

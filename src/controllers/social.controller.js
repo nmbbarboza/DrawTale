@@ -14,6 +14,10 @@ function parseBigIntId(param, label = 'id') {
   }
 }
 
+function normalizeReadingStructure(value) {
+  return value === 'anthology' ? 'anthology' : 'continuous'
+}
+
 function toCommentDto(row, likedByMe = false) {
   return {
     id: row.id.toString(),
@@ -36,7 +40,7 @@ function toCommentDto(row, likedByMe = false) {
 async function assertNovelReadableForInteraction(prisma, novelId, userId) {
   const novel = await prisma.visualNovel.findUnique({
     where: { id: novelId },
-    select: { id: true, status: true, authorId: true },
+    select: { id: true, status: true, authorId: true, title: true },
   })
   if (!novel) throw httpError('Visual novel not found', 404)
   if (novel.status !== 'published' && novel.authorId !== userId) {
@@ -203,15 +207,8 @@ const toggleCommentLike = asyncHandler(async (req, res) => {
 
 const deleteComment = asyncHandler(async (req, res) => {
   const prisma = getPrisma()
-  const commentId = parseBigIntId(req.params.id, 'comment id')
-  const comment = await prisma.novelComment.findUnique({
-    where: { id: commentId },
-    include: { novel: { select: { authorId: true } } },
-  })
-  if (!comment) throw httpError('Comment not found', 404)
-  const canDelete =
-    req.user.id === comment.userId || req.user.id === comment.novel.authorId
-  if (!canDelete) throw httpError('Not allowed', 403)
+  const commentId =
+    req.resourceId ?? parseBigIntId(req.params.id, 'comment id')
   await prisma.novelComment.delete({ where: { id: commentId } })
   res.json(ApiResponse.success({ deleted: true, id: commentId.toString() }))
 })
@@ -226,8 +223,11 @@ const rateNovel = asyncHandler(async (req, res) => {
   }
   const novel = await prisma.visualNovel.findUnique({
     where: { id: novelId },
-    select: { authorId: true, title: true },
+    select: { authorId: true, title: true, readingStructure: true },
   })
+  if (novel && normalizeReadingStructure(novel.readingStructure) === 'anthology') {
+    throw httpError('Rate each chapter separately for anthology works', 400)
+  }
 
   await prisma.novelRating.upsert({
     where: {
@@ -261,6 +261,76 @@ const rateNovel = asyncHandler(async (req, res) => {
     ApiResponse.success({
       avgRating: Number(agg._avg.score ?? 0),
       ratingsCount: agg._count.score ?? 0,
+      userRating: Math.round(score),
+    }),
+  )
+})
+
+const rateScene = asyncHandler(async (req, res) => {
+  const prisma = getPrisma()
+  const novelId = parseBigIntId(req.params.id, 'novel id')
+  const sceneId = parseBigIntId(req.params.sceneId, 'scene id')
+  await assertNovelReadableForInteraction(prisma, novelId, req.user.id)
+
+  const novel = await prisma.visualNovel.findUnique({
+    where: { id: novelId },
+    select: { authorId: true, title: true, readingStructure: true },
+  })
+  if (!novel) {
+    throw httpError('Visual novel not found', 404)
+  }
+  if (normalizeReadingStructure(novel.readingStructure) !== 'anthology') {
+    throw httpError('This novel uses a single overall rating', 400)
+  }
+
+  const scene = await prisma.scene.findFirst({
+    where: { id: sceneId, vnId: novelId },
+    select: { id: true, title: true },
+  })
+  if (!scene) {
+    throw httpError('Scene not found', 404)
+  }
+
+  const score = Number(req.body?.score)
+  if (!Number.isFinite(score) || score < 1 || score > 5) {
+    throw httpError('score must be between 1 and 5', 400)
+  }
+
+  await prisma.sceneRating.upsert({
+    where: {
+      sceneId_userId: {
+        sceneId,
+        userId: req.user.id,
+      },
+    },
+    create: { sceneId, userId: req.user.id, score: Math.round(score) },
+    update: { score: Math.round(score) },
+  })
+
+  if (novel.authorId) {
+    void createNotification(prisma, {
+      userId: novel.authorId,
+      actorId: req.user.id,
+      type: 'rating',
+      title: scene.title || novel.title,
+      message: `${req.user.username} avaliou um capítulo (${Math.round(score)}/5)`,
+      novelId,
+      referenceId: `scene-rating:${sceneId.toString()}:u:${req.user.id}`,
+    }).catch(() => {})
+  }
+
+  const agg = await prisma.sceneRating.aggregate({
+    where: { sceneId },
+    _avg: { score: true },
+    _count: { score: true },
+  })
+
+  res.json(
+    ApiResponse.success({
+      sceneId: sceneId.toString(),
+      avgRating: Number(agg._avg.score ?? 0),
+      ratingsCount: agg._count.score ?? 0,
+      userRating: Math.round(score),
     }),
   )
 })
@@ -269,28 +339,104 @@ const toggleFavourite = asyncHandler(async (req, res) => {
   const prisma = getPrisma()
   const novelId = parseBigIntId(req.params.id, 'novel id')
   await assertNovelReadableForInteraction(prisma, novelId, req.user.id)
-  const novel = await prisma.visualNovel.findUnique({
-    where: { id: novelId },
-    select: { authorId: true, title: true },
-  })
   const where = { novelId_userId: { novelId, userId: req.user.id } }
   const existing = await prisma.novelFavorite.findUnique({ where })
   if (existing) await prisma.novelFavorite.delete({ where })
   else {
     await prisma.novelFavorite.create({ data: { novelId, userId: req.user.id } })
-    if (novel?.authorId) {
-      void createNotification(prisma, {
-        userId: novel.authorId,
-        actorId: req.user.id,
-        type: 'like',
-        title: novel.title,
-        message: `${req.user.username} gostou da tua obra`,
-        novelId,
-        referenceId: `like:${novelId.toString()}:u:${req.user.id}`,
-      }).catch(() => {})
-    }
   }
   res.json(ApiResponse.success({ favourited: !existing }))
+})
+
+async function toggleNovelReaction(prisma, novelId, userId, type, actorUsername) {
+  const novel = await assertNovelReadableForInteraction(prisma, novelId, userId)
+  const where = { novelId_userId: { novelId, userId } }
+  const existing = await prisma.novelReaction.findUnique({ where })
+  let reaction = null
+
+  if (existing) {
+    if (existing.type === type) {
+      await prisma.novelReaction.delete({ where })
+    } else {
+      await prisma.novelReaction.update({ where, data: { type } })
+      reaction = type
+    }
+  } else {
+    await prisma.novelReaction.create({ data: { novelId, userId, type } })
+    reaction = type
+  }
+
+  if (type === 'like' && reaction === 'like' && novel?.authorId && actorUsername) {
+    void createNotification(prisma, {
+      userId: novel.authorId,
+      actorId: userId,
+      type: 'like',
+      title: novel.title,
+      message: `${actorUsername} gostou da tua obra`,
+      novelId,
+      referenceId: `like:${novelId.toString()}:u:${userId}`,
+    }).catch(() => {})
+  }
+
+  const [likeCount, dislikeCount] = await Promise.all([
+    prisma.novelReaction.count({ where: { novelId, type: 'like' } }),
+    prisma.novelReaction.count({ where: { novelId, type: 'dislike' } }),
+  ])
+
+  return {
+    reaction,
+    likeCount,
+    dislikeCount,
+    reactionScore: scoreFromReactions(likeCount, dislikeCount),
+  }
+}
+
+function scoreFromReactions(likes, dislikes) {
+  const total = Number(likes ?? 0) + Number(dislikes ?? 0)
+  if (total <= 0) return 0
+  return Math.round((Number(likes) / total) * 50) / 10
+}
+
+const toggleNovelLike = asyncHandler(async (req, res) => {
+  const prisma = getPrisma()
+  const novelId = parseBigIntId(req.params.id, 'novel id')
+  try {
+    const payload = await toggleNovelReaction(
+      prisma,
+      novelId,
+      req.user.id,
+      'like',
+      req.user.username,
+    )
+    res.json(ApiResponse.success({ ...payload, liked: payload.reaction === 'like' }))
+  } catch (err) {
+    if (err?.code === 'P2021' || err?.code === 'P2022') {
+      throw httpError('Database schema out of date (novel reactions). Run db:align-reactions.', 500)
+    }
+    throw err
+  }
+})
+
+const toggleNovelDislike = asyncHandler(async (req, res) => {
+  const prisma = getPrisma()
+  const novelId = parseBigIntId(req.params.id, 'novel id')
+  try {
+    const payload = await toggleNovelReaction(
+      prisma,
+      novelId,
+      req.user.id,
+      'dislike',
+      req.user.username,
+    )
+    res.json(
+      ApiResponse.success({ ...payload, disliked: payload.reaction === 'dislike' }),
+    )
+  } catch (err) {
+    if (err?.code === 'P2021' || err?.code === 'P2022') {
+      throw httpError('Database schema out of date (novel reactions). Run db:align-reactions.', 500)
+    }
+    throw err
+  }
 })
 
 module.exports = {
@@ -299,5 +445,8 @@ module.exports = {
   toggleCommentLike,
   deleteComment,
   rateNovel,
+  rateScene,
   toggleFavourite,
+  toggleNovelLike,
+  toggleNovelDislike,
 }

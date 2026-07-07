@@ -63,7 +63,7 @@ router.post(
       where: { id: entry.vnId },
       data: { status: 'published' },
     })
-    const existingPost = await prisma.communityPost.findFirst({
+    const existingPost = await prisma.editorialPost.findFirst({
       where: { novelId: novel.id, authorId: novel.authorId },
     })
     const postData = {
@@ -76,8 +76,8 @@ router.post(
       novelId: novel.id,
     }
     const post = existingPost
-      ? await prisma.communityPost.update({ where: { id: existingPost.id }, data: postData })
-      : await prisma.communityPost.create({ data: postData })
+      ? await prisma.editorialPost.update({ where: { id: existingPost.id }, data: postData })
+      : await prisma.editorialPost.create({ data: postData })
 
     await prisma.moderationQueue.update({
       where: { id: queueId },

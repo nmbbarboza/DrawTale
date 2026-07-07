@@ -70,7 +70,7 @@ const listPosts = asyncHandler(async (req, res) => {
 
   if (cursorId != null) {
     const cursorRow = await runCommunityQuery(() =>
-      prisma.communityPost.findUnique({
+      prisma.editorialPost.findUnique({
         where: { id: cursorId },
         select: { id: true, createdAt: true },
       }),
@@ -88,7 +88,7 @@ const listPosts = asyncHandler(async (req, res) => {
   }
 
   const rows = await runCommunityQuery(() =>
-    prisma.communityPost.findMany({
+    prisma.editorialPost.findMany({
       where,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: {
@@ -149,7 +149,7 @@ const createPost = asyncHandler(async (req, res) => {
   }
 
   const row = await runCommunityQuery(() =>
-    prisma.communityPost.create({
+    prisma.editorialPost.create({
       data: {
         title,
         excerpt:
@@ -194,7 +194,7 @@ const updatePost = asyncHandler(async (req, res) => {
   const prisma = getPrisma()
   const id = parseBigIntId(req.params.id, 'post id')
   const existing = await runCommunityQuery(() =>
-    prisma.communityPost.findFirst({
+    prisma.editorialPost.findFirst({
       where: { id, authorId: req.user.id },
     }),
   )
@@ -249,7 +249,7 @@ const updatePost = asyncHandler(async (req, res) => {
   }
 
   const row = await runCommunityQuery(() =>
-    prisma.communityPost.update({
+    prisma.editorialPost.update({
       where: { id },
       data,
       include: {

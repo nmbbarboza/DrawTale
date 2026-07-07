@@ -14,6 +14,9 @@ async function deleteVisualNovelById(prisma, novelId) {
   await prisma.$transaction(async (tx) => {
     // Social / engagement first (FKs without ON DELETE CASCADE in SQL Server).
     await tx.$executeRaw(
+      Prisma.sql`DELETE FROM novel_reactions WHERE novel_id = ${id}`,
+    )
+    await tx.$executeRaw(
       Prisma.sql`DELETE FROM novel_favorites WHERE novel_id = ${id}`,
     )
     await tx.$executeRaw(
@@ -33,7 +36,7 @@ async function deleteVisualNovelById(prisma, novelId) {
       where: { novelId: id },
       data: { novelId: null },
     })
-    await tx.communityPost.updateMany({
+    await tx.editorialPost.updateMany({
       where: { novelId: id },
       data: { novelId: null },
     })

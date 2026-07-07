@@ -2,71 +2,28 @@
 
 const crypto = require('node:crypto')
 const bcrypt = require('bcryptjs')
-const jwt = require('jsonwebtoken')
 const { getPrisma } = require('../lib/prisma')
 const { asyncHandler } = require('../utils/asyncHandler')
 const { ApiResponse } = require('../utils/ApiResponse')
+const { issueTokenPair, clearUserRefreshTokens } = require('../lib/authTokens')
+const {
+  verifyRefreshToken,
+  generateAccessToken,
+  generateRefreshToken,
+} = require('../lib/tokens')
+const {
+  revokeToken,
+  revokeAllUserTokens,
+} = require('../lib/tokenRevocation')
 
-const BCRYPT_ROUNDS = 10
-const MIN_PASSWORD_LENGTH = 8
-const USERNAME_MIN = 3
-const USERNAME_MAX = 50
-
+const BCRYPT_ROUNDS = 12
 const ACTIVATION_TTL_MS = 2 * 60 * 60 * 1000
 const DESKTOP_CHALLENGE_TTL_MS = 15 * 60 * 1000
-
-const ACCESS_EXPIRES =
-  process.env.JWT_ACCESS_EXPIRES_IN ||
-  process.env.JWT_ACCESS_EXPIRES ||
-  process.env.JWT_EXPIRES_IN ||
-  '15m'
-const REFRESH_EXPIRES =
-  process.env.JWT_REFRESH_EXPIRES_IN ||
-  process.env.JWT_REFRESH_EXPIRES ||
-  '30d'
 
 function httpError(message, statusCode) {
   const err = new Error(message)
   err.statusCode = statusCode
   return err
-}
-
-function getAccessSecret() {
-  const secret = process.env.JWT_SECRET
-  if (!secret) {
-    throw httpError('JWT_SECRET is not configured', 500)
-  }
-  return secret
-}
-
-function getRefreshSecret() {
-  const secret =
-    process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET
-  if (!secret) {
-    throw httpError('JWT_REFRESH_SECRET or JWT_SECRET is not configured', 500)
-  }
-  return secret
-}
-
-function signAccessToken(user) {
-  return jwt.sign(
-    {
-      sub: user.id,
-      email: user.email,
-      username: user.username,
-      tokenUse: 'access',
-    },
-    getAccessSecret(),
-    { expiresIn: ACCESS_EXPIRES },
-  )
-}
-
-function signRefreshToken(userId) {
-  return jwt.sign(
-    { sub: userId, tokenUse: 'refresh' },
-    getRefreshSecret(),
-    { expiresIn: REFRESH_EXPIRES },
-  )
 }
 
 function userPublic(user) {
@@ -77,7 +34,6 @@ function userPublic(user) {
     roleId: user.roleId,
     isVerified: user.isVerified,
     createdAt: user.createdAt,
-    
   }
 }
 
@@ -119,11 +75,17 @@ async function issueTokensAndMaybeTrustDevice(
   user,
   { deviceId, isStudioClient },
 ) {
-  const accessToken = signAccessToken(user)
-  const refreshToken = signRefreshToken(user.id)
+  const prisma = getPrisma()
+  const fullUser = user.role
+    ? user
+    : await prisma.user.findUnique({
+        where: { id: user.id },
+        include: { role: true },
+      })
+
+  const { accessToken, refreshToken } = await issueTokenPair(fullUser)
 
   if (isStudioClient && deviceId) {
-    const prisma = getPrisma()
     await prisma.trustedDevice.upsert({
       where: {
         userId_deviceId: { userId: user.id, deviceId },
@@ -137,32 +99,16 @@ async function issueTokensAndMaybeTrustDevice(
     ApiResponse.success({
       accessToken,
       refreshToken,
-      user: userPublic(user),
+      user: userPublic(fullUser),
     }),
   )
 }
 
-/** Registo: código mostrado no Studio; ativação na app (ou no ecrã verify). Sem email. */
 const register = asyncHandler(async (req, res) => {
-  const username = normalizeUsername(req.body?.username)
-  const email = normalizeEmail(req.body?.email)
-  const password = req.body?.password
-
-  if (username.length < USERNAME_MIN || username.length > USERNAME_MAX) {
-    throw httpError(
-      `Username must be between ${USERNAME_MIN} and ${USERNAME_MAX} characters`,
-      400,
-    )
-  }
-  if (!email) {
-    throw httpError('Email is required', 400)
-  }
-  if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
-    throw httpError(
-      `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
-      400,
-    )
-  }
+  const body = req.validated ?? req.body ?? {}
+  const username = normalizeUsername(body.username)
+  const email = normalizeEmail(body.email)
+  const password = body.password
 
   const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS)
   const verificationCode = generateVerificationCode()
@@ -196,8 +142,9 @@ const register = asyncHandler(async (req, res) => {
 })
 
 const verifyEmail = asyncHandler(async (req, res) => {
-  const email = normalizeEmail(req.body?.email)
-  const rawCode = req.body?.code
+  const body = req.validated ?? req.body ?? {}
+  const email = normalizeEmail(body.email)
+  const rawCode = body.code
   const code =
     typeof rawCode === 'string'
       ? rawCode.replace(/\s/g, '').trim()
@@ -237,13 +184,15 @@ const verifyEmail = asyncHandler(async (req, res) => {
     data: updateData,
   })
 
-  const fresh = await prisma.user.findUnique({ where: { id: user.id } })
+  const fresh = await prisma.user.findUnique({
+    where: { id: user.id },
+    include: { role: true },
+  })
   if (!fresh) {
     throw httpError('User not found', 500)
   }
 
-  const accessToken = signAccessToken(fresh)
-  const refreshToken = signRefreshToken(fresh.id)
+  const { accessToken, refreshToken } = await issueTokenPair(fresh)
 
   res.json(
     ApiResponse.success({
@@ -254,9 +203,9 @@ const verifyEmail = asyncHandler(async (req, res) => {
   )
 })
 
-/** Novo código de ativação (sem email); devolvido na resposta JSON. */
 const resendCode = asyncHandler(async (req, res) => {
-  const email = normalizeEmail(req.body?.email)
+  const body = req.validated ?? req.body ?? {}
+  const email = normalizeEmail(body.email)
   if (!email) {
     throw httpError('Email is required', 400)
   }
@@ -288,16 +237,17 @@ const resendCode = asyncHandler(async (req, res) => {
 })
 
 const login = asyncHandler(async (req, res) => {
-  const email = normalizeEmail(req.body?.email)
-  const password = req.body?.password
-
-  if (!email || typeof password !== 'string') {
-    throw httpError('Invalid email or password', 401)
-  }
+  const body = req.validated ?? req.body ?? {}
+  const email = normalizeEmail(body.email)
+  const password = body.password
 
   const prisma = getPrisma()
   const user = await prisma.user.findUnique({ where: { email } })
   if (!user) {
+    throw httpError('Invalid email or password', 401)
+  }
+
+  if (user.isBanned) {
     throw httpError('Invalid email or password', 401)
   }
 
@@ -314,7 +264,7 @@ const login = asyncHandler(async (req, res) => {
   }
 
   const client = getDrawtaleClient(req)
-  const deviceId = normalizeDeviceId(req.body?.deviceId)
+  const deviceId = normalizeDeviceId(body.deviceId)
   const isStudioClient = client === 'studio' || client === 'electron'
 
   if (isStudioClient && !deviceId) {
@@ -325,9 +275,7 @@ const login = asyncHandler(async (req, res) => {
   }
 
   const needsDesktopApproval =
-    isStudioClient &&
-    user.mobileActivatedAt != null &&
-    deviceId
+    isStudioClient && user.mobileActivatedAt != null && deviceId
 
   if (needsDesktopApproval) {
     const trusted = await prisma.trustedDevice.findUnique({
@@ -391,10 +339,33 @@ const getLoginChallengeStatus = asyncHandler(async (req, res) => {
   const now = new Date()
 
   if (row.accessToken) {
-    const user = await prisma.user.findUnique({ where: { id: row.userId } })
+    const user = await prisma.user.findUnique({
+      where: { id: row.userId },
+      include: { role: true },
+    })
     if (!user) {
       throw httpError('User not found', 500)
     }
+
+    if (row.refreshToken) {
+      try {
+        const payload = verifyRefreshToken(row.refreshToken)
+        await prisma.refreshToken.upsert({
+          where: { jti: payload.jti },
+          create: {
+            jti: payload.jti,
+            userId: user.id,
+            expiresAt: new Date(payload.exp * 1000),
+          },
+          update: {
+            expiresAt: new Date(payload.exp * 1000),
+          },
+        })
+      } catch {
+        /* legacy token without jti */
+      }
+    }
+
     const payload = {
       status: 'complete',
       accessToken: row.accessToken,
@@ -420,7 +391,8 @@ const getLoginChallengeStatus = asyncHandler(async (req, res) => {
 })
 
 const approveDesktopLogin = asyncHandler(async (req, res) => {
-  const rawCode = req.body?.approvalCode ?? req.body?.code
+  const body = req.validated ?? req.body ?? {}
+  const rawCode = body.approvalCode ?? body.code
   const code =
     typeof rawCode === 'string'
       ? rawCode.replace(/\s/g, '').trim()
@@ -449,13 +421,15 @@ const approveDesktopLogin = asyncHandler(async (req, res) => {
     throw httpError('Código incorreto ou já utilizado', 400)
   }
 
-  const user = await prisma.user.findUnique({ where: { id: userId } })
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    include: { role: true },
+  })
   if (!user || !user.isVerified) {
     throw httpError('Unauthorized', 401)
   }
 
-  const accessToken = signAccessToken(user)
-  const refreshToken = signRefreshToken(user.id)
+  const { accessToken, refreshToken } = await issueTokenPair(user)
 
   await prisma.trustedDevice.upsert({
     where: {
@@ -499,45 +473,166 @@ const me = asyncHandler(async (req, res) => {
   )
 })
 
-const refreshToken = asyncHandler(async (req, res) => {
+const refreshTokenHandler = asyncHandler(async (req, res) => {
+  const body = req.validated ?? req.body ?? {}
   const token =
-    typeof req.body?.refreshToken === 'string'
-      ? req.body.refreshToken.trim()
-      : ''
+    typeof body.refreshToken === 'string' ? body.refreshToken.trim() : ''
 
   if (!token) {
-    throw httpError('Refresh token is required', 400)
+    throw httpError('Missing refresh token', 400)
   }
 
   let payload
   try {
-    payload = jwt.verify(token, getRefreshSecret())
+    payload = verifyRefreshToken(token)
   } catch {
-    throw httpError('Invalid or expired refresh token', 401)
-  }
-
-  if (payload.tokenUse !== 'refresh') {
     throw httpError('Invalid refresh token', 401)
   }
 
-  const userId =
-    typeof payload.sub === 'number' ? payload.sub : parseInt(payload.sub, 10)
+  if (payload.tokenUse != null && payload.tokenUse !== 'refresh') {
+    throw httpError('Invalid refresh token', 401)
+  }
+
+  const prisma = getPrisma()
+  const userId = parseInt(String(payload.sub), 10)
   if (Number.isNaN(userId)) {
     throw httpError('Invalid refresh token', 401)
   }
 
-  const user = await getPrisma().user.findUnique({ where: { id: userId } })
-  if (!user) {
+  let stored = null
+  let refreshTableReady = true
+  try {
+    stored = await prisma.refreshToken.findUnique({
+      where: { jti: payload.jti },
+      include: { user: { include: { role: true } } },
+    })
+  } catch {
+    refreshTableReady = false
+  }
+
+  if (refreshTableReady && payload.jti && !stored) {
+    await revokeAllUserTokens(userId)
+    throw httpError('Token reuse detected', 401)
+  }
+
+  if (stored) {
+    if (stored.expiresAt < new Date() || stored.user.isBanned) {
+      await prisma.refreshToken.delete({ where: { jti: payload.jti } }).catch(() => {})
+      throw httpError('Refresh token expired', 401)
+    }
+
+    await prisma.refreshToken.delete({ where: { jti: payload.jti } })
+
+    const newAccess = generateAccessToken(stored.user)
+    const newRefresh = generateRefreshToken(stored.user)
+    const newPayload = verifyRefreshToken(newRefresh)
+
+    await prisma.refreshToken.create({
+      data: {
+        jti: newPayload.jti,
+        userId: stored.user.id,
+        expiresAt: new Date(newPayload.exp * 1000),
+      },
+    })
+
+    return res.json(
+      ApiResponse.success({
+        accessToken: newAccess,
+        refreshToken: newRefresh,
+      }),
+    )
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    include: { role: true },
+  })
+  if (!user || user.isBanned || !user.isVerified) {
     throw httpError('Invalid refresh token', 401)
   }
 
-  if (user.isVerified === false) {
-    throw httpError('Please verify your email before logging in', 403)
+  const accessToken = generateAccessToken(user)
+  const newRefresh = generateRefreshToken(user)
+  const newPayload = verifyRefreshToken(newRefresh)
+
+  try {
+    await prisma.refreshToken.create({
+      data: {
+        jti: newPayload.jti,
+        userId: user.id,
+        expiresAt: new Date(newPayload.exp * 1000),
+      },
+    })
+  } catch {
+    /* legacy migration */
   }
 
-  const accessToken = signAccessToken(user)
+  res.json(
+    ApiResponse.success({
+      accessToken,
+      refreshToken: newRefresh,
+    }),
+  )
+})
 
-  res.json(ApiResponse.success({ accessToken }))
+const logout = asyncHandler(async (req, res) => {
+  const jti = req.token?.jti
+  const expiresAt = req.token?.exp
+
+  if (jti && expiresAt) {
+    await revokeToken(jti, expiresAt)
+  }
+
+  await clearUserRefreshTokens(req.user.id)
+
+  res.json(ApiResponse.success({ ok: true }))
+})
+
+const logoutAllDevices = asyncHandler(async (req, res) => {
+  const prisma = getPrisma()
+
+  await clearUserRefreshTokens(req.user.id)
+  await revokeAllUserTokens(req.user.id)
+
+  await prisma.user.update({
+    where: { id: req.user.id },
+    data: { passwordChangedAt: new Date() },
+  })
+
+  res.json(ApiResponse.success({ ok: true }))
+})
+
+const changePassword = asyncHandler(async (req, res) => {
+  const body = req.validated ?? req.body ?? {}
+  const prisma = getPrisma()
+
+  const user = await prisma.user.findUnique({
+    where: { id: req.user.id },
+    select: { passwordHash: true },
+  })
+
+  const valid = await bcrypt.compare(
+    body.currentPassword,
+    user.passwordHash,
+  )
+  if (!valid) {
+    throw httpError('Password actual incorrecta', 401)
+  }
+
+  const newHash = await bcrypt.hash(body.newPassword, BCRYPT_ROUNDS)
+
+  await prisma.user.update({
+    where: { id: req.user.id },
+    data: {
+      passwordHash: newHash,
+      passwordChangedAt: new Date(),
+    },
+  })
+
+  await revokeAllUserTokens(req.user.id)
+  await clearUserRefreshTokens(req.user.id)
+
+  res.json(ApiResponse.success({ ok: true }))
 })
 
 module.exports = {
@@ -548,5 +643,8 @@ module.exports = {
   getLoginChallengeStatus,
   approveDesktopLogin,
   me,
-  refreshToken,
+  refreshToken: refreshTokenHandler,
+  logout,
+  logoutAllDevices,
+  changePassword,
 }

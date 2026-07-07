@@ -4,8 +4,11 @@ const multer = require('multer')
 const { ApiResponse } = require('../utils/ApiResponse')
 
 function errorHandler(err, req, res, next) {
+  const isDev = process.env.NODE_ENV === 'development'
   console.error('[ERROR]', err.message)
-  console.error(err.stack)
+  if (isDev) {
+    console.error(err.stack)
+  }
 
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
@@ -14,7 +17,10 @@ function errorHandler(err, req, res, next) {
     return res.status(400).json(ApiResponse.error(err.message || 'Upload inválido'))
   }
 
-  // Prisma errors
+  if (err.message === 'Only image files are allowed' || err.statusCode === 400) {
+    return res.status(400).json(ApiResponse.error(err.message || 'Upload inválido'))
+  }
+
   if (err.code === 'P2002') {
     return res.status(409).json(
       ApiResponse.error(
@@ -35,7 +41,6 @@ function errorHandler(err, req, res, next) {
       )
   }
 
-  // JWT errors
   if (err.name === 'TokenExpiredError') {
     return res.status(401).json(ApiResponse.error('Token expirado'))
   }
@@ -43,14 +48,13 @@ function errorHandler(err, req, res, next) {
     return res.status(401).json(ApiResponse.error('Token inválido'))
   }
 
-  // Multer errors
-  if (err.code === 'LIMIT_FILE_SIZE') {
-    return res.status(413).json(ApiResponse.error('Ficheiro demasiado grande'))
-  }
-
-  // Default
   const status = err.status || err.statusCode || 500
-  const message = err.message || 'Erro interno do servidor'
+  const message = isDev
+    ? err.message || 'Erro interno do servidor'
+    : status >= 500
+      ? 'Internal server error'
+      : err.message || 'Erro interno do servidor'
+
   return res.status(status).json(ApiResponse.error(message))
 }
 

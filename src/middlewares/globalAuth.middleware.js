@@ -1,18 +1,13 @@
 'use strict'
 
-const jwt = require('jsonwebtoken')
+const { verifyAccessToken } = require('../lib/tokens')
 const { getPrisma } = require('../lib/prisma')
+const {
+  isTokenRevoked,
+  wasUserRevokedAfter,
+} = require('../lib/tokenRevocation')
+const { toReqUser } = require('./auth.middleware')
 const { asyncHandler } = require('../utils/asyncHandler')
-
-function getAccessSecret() {
-  const secret = process.env.JWT_SECRET
-  if (!secret) {
-    const err = new Error('JWT_SECRET is not configured')
-    err.statusCode = 500
-    throw err
-  }
-  return secret
-}
 
 function parseBearer(req) {
   const h = req.headers.authorization
@@ -24,29 +19,39 @@ function parseBearer(req) {
 }
 
 /**
- * Verifies access JWT, loads user from Prisma, sets req.user (no passwordHash).
+ * Global gate — same security checks as route-level authMiddleware.
  */
 const requireAuth = asyncHandler(async (req, res, next) => {
   const token = parseBearer(req)
   if (!token) {
-    return res.status(401).json({ error: 'Authorization required' })
+    return res.status(401).json({ success: false, error: 'Authorization required' })
   }
 
   let payload
   try {
-    payload = jwt.verify(token, getAccessSecret())
-  } catch {
-    return res.status(401).json({ error: 'Invalid or expired token' })
+    payload = verifyAccessToken(token)
+  } catch (err) {
+    const msg =
+      err.name === 'TokenExpiredError' ? 'Token expirado' : 'Token inválido'
+    return res.status(401).json({ success: false, error: msg })
   }
 
   if (payload.tokenUse != null && payload.tokenUse !== 'access') {
-    return res.status(401).json({ error: 'Invalid token' })
+    return res.status(401).json({ success: false, error: 'Invalid token' })
   }
 
-  const userId =
-    typeof payload.sub === 'number' ? payload.sub : parseInt(payload.sub, 10)
+  if (payload.jti && (await isTokenRevoked(payload.jti))) {
+    return res.status(401).json({ success: false, error: 'Token revogado' })
+  }
+
+  const userId = parseInt(String(payload.sub), 10)
   if (Number.isNaN(userId)) {
-    return res.status(401).json({ error: 'Invalid token' })
+    return res.status(401).json({ success: false, error: 'Invalid token' })
+  }
+
+  const tokenIssuedAtMs = (payload.iat ?? 0) * 1000
+  if (await wasUserRevokedAfter(userId, tokenIssuedAtMs)) {
+    return res.status(401).json({ success: false, error: 'Token revogado' })
   }
 
   const user = await getPrisma().user.findUnique({
@@ -54,15 +59,21 @@ const requireAuth = asyncHandler(async (req, res, next) => {
     include: { role: true },
   })
 
-  if (!user) {
-    return res.status(401).json({ error: 'User not found' })
+  if (!user || user.isBanned) {
+    return res.status(401).json({ success: false, error: 'Unauthorized' })
   }
 
-  const { passwordHash: _omit, ...safe } = user
-  req.user = {
-    ...safe,
-    roleName: user.role?.name || 'reader',
+  if (
+    user.passwordChangedAt &&
+    user.passwordChangedAt.getTime() > tokenIssuedAtMs
+  ) {
+    return res
+      .status(401)
+      .json({ success: false, error: 'Token inválido após alteração de password' })
   }
+
+  req.user = toReqUser(user)
+  req.token = payload
   next()
 })
 
@@ -102,6 +113,12 @@ function skipAuthForApiAuthRoutes(req, res, next) {
     }
     const userProfile = pathOnly.match(/^\/api\/users\/([^/]+)$/)
     if (userProfile && userProfile[1] !== 'me') {
+      return next()
+    }
+    if (/^\/api\/users\/[^/]+\/profile$/.test(pathOnly)) {
+      return next()
+    }
+    if (/^\/api\/users\/[^/]+\/novels$/.test(pathOnly)) {
       return next()
     }
     if (/^\/api\/scenes\/[^/]+$/.test(pathOnly)) {

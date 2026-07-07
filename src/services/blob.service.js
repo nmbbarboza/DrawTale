@@ -138,11 +138,14 @@ function uploadBufferLocal(buffer, options = {}) {
 
   const port = process.env.PORT || 3000
   const baseUrl =
-    process.env.BASE_URL || process.env.PUBLIC_BASE_URL || `http://localhost:${port}`
-  const url = `${String(baseUrl).replace(/\/$/, '')}/uploads/${folder}/${filename}`
+    process.env.PUBLIC_BASE_URL ||
+    process.env.BASE_URL ||
+    `http://localhost:${port}`
+  const relativeUrl = `/uploads/${folder}/${filename}`
+  const url = `${String(baseUrl).replace(/\/$/, '')}${relativeUrl}`
 
   console.log('[BlobService] Saved locally:', url)
-  return { url, blobName: `${folder}/${filename}`, size: buffer.length }
+  return { url: relativeUrl, publicUrl: url, blobName: `${folder}/${filename}`, size: buffer.length }
 }
 
 /**
